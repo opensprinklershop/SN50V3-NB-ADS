@@ -63,6 +63,10 @@
 #define NTP    "+NTP"
 #define QCOPS    "+QCOPS"
 #define SMT50    "+SMT50"
+#define DIAGCMD  "+DIAG"
+#define MODEMCMD "+MODEM"
+#define BLECMD   "+BLE"
+#define RDPCMD   "+RDP"
 /**********************************************/
 
 typedef enum
@@ -93,6 +97,7 @@ ATEerror_t at_mod_set(const char *param);
 ATEerror_t at_mod_get(const char *param);
 ATEerror_t at_pword_get(const char *param);
 ATEerror_t at_pword_set(const char *param);
+uint8_t pwd_must_change(void);
 ATEerror_t at_fdr_run(const char *param);
 ATEerror_t at_fdr1_run(const char *param);
 ATEerror_t at_cfg_run(const char *param);
@@ -144,6 +149,12 @@ ATEerror_t at_apn_set(const char *param);
 ATEerror_t at_apn_get(const char *param);
 
 ATEerror_t at_return_error(const char *param);
+ATEerror_t at_diag_run(const char *param);
+ATEerror_t at_modem_run(const char *param);
+ATEerror_t at_ble_get(const char *param);
+ATEerror_t at_ble_set(const char *param);
+ATEerror_t at_rdp_get(const char *param);
+ATEerror_t at_rdp_set(const char *param);
 
 
 
@@ -658,6 +669,46 @@ static const struct ATCommand_s ATCommand[] =
 #endif
     .get = at_cops_get,
     .set = at_cops_set,
+    .run = at_return_error,
+	},
+	{
+	  .string = AT DIAGCMD,
+    .size_string = sizeof(AT DIAGCMD) - 1,
+#ifndef NO_HELP
+    .help_string = AT DIAGCMD ": Print awake time, error/restart counters and reset reason; AT+DIAG=0 clears the counters",
+#endif
+    .get = at_return_error,
+    .set = at_return_error,
+    .run = at_diag_run,
+	},
+	{
+	  .string = AT MODEMCMD,
+    .size_string = sizeof(AT MODEMCMD) - 1,
+#ifndef NO_HELP
+    .help_string = AT MODEMCMD "=<cmd>: Send a raw AT command to the NB-IoT module and print its answer",
+#endif
+    .get = at_return_error,
+    .set = at_return_error,
+    .run = at_modem_run,
+	},
+	{
+	  .string = AT BLECMD,
+    .size_string = sizeof(AT BLECMD) - 1,
+#ifndef NO_HELP
+    .help_string = AT BLECMD "=0|1: 0 switches Bluetooth off after boot (ACT button still wakes it), 1 = on for 60 s",
+#endif
+    .get = at_ble_get,
+    .set = at_ble_set,
+    .run = at_return_error,
+	},
+	{
+	  .string = AT RDPCMD,
+    .size_string = sizeof(AT RDPCMD) - 1,
+#ifndef NO_HELP
+    .help_string = AT RDPCMD "=1: Enable flash readout protection (level 1). Cannot be undone without erasing the whole chip",
+#endif
+    .get = at_rdp_get,
+    .set = at_rdp_set,
     .run = at_return_error,
 	},
 };

@@ -1,4 +1,5 @@
 #include "nb_payload.h"
+#include "diag.h"
 #include "time.h"
 #include <time.h>
 extern char buff[2000];
@@ -130,6 +131,7 @@ void pro_data(void)
 		 }
 		 str_beg=strlen(buff);
 	sprintf(buff+strlen(buff),  "{\"IMEI\":\"%s\",\"IMSI\":\"%s\",\"Model\":\"SN50V3-NB\",\"mod\":%d,\"battery\":%.2f,\"signal\":%d,\"time\":\"%s\",",user.deui,user.ccid,sys.mod,batteryLevel_mV/1000.0,nb.singal,nowtime);	
+	diag_json(buff);
    mode_data(buff);
 		int num = sys.sht_seq;
 		int16_t tem,hum,d1,d2,d3;

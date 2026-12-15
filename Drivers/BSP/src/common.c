@@ -1,5 +1,6 @@
 #include "common.h"
 #include "nbInit.h"
+#include "diag.h"
 
 static uint8_t sys_pwd[10]={0};
 static char sensor_data[1400]={0};
@@ -130,7 +131,6 @@ uint16_t 	adc0_datalog,adc1_datalog,adc4_datalog,adc5_datalog;
 uint16_t distance_datalog;
 static uint8_t mod5_init_flag = 0;
 uint8_t debugss=0;
-extern uint8_t at_downlink_flag;
 extern __IO bool ble_sleep_flags;
 
 bool tmp117_connect_status=0;
@@ -164,6 +164,10 @@ void product_information_print(void)
 		printf("MQTT\r\n");
 	else if(sys.protocol == TCP_PRO)
 		printf("TCP\r\n");
+	if(sys.protocol != MQTT_PRO || sys.tlsmod != 1)
+		printf("WARNING: uplink is NOT encrypted (use AT+PRO=3,x and AT+TLSMOD=1,1)\r\n");
+	else if(sys.cert == 0)
+		printf("WARNING: TLS without server verification (AT+TLSMOD=1,1 needs a CA certificate in the modem)\r\n");
 if(debugss ==1)
 	{
 	  printf("dragino_6601_ota\r\n");
@@ -172,6 +176,7 @@ if(debugss ==1)
 
 void reboot_information_print(void)
 {
+	diag_capture_reset_reason();
 	user_main_debug("reboot flag :0x%04X",RCC->CSR);					//Print register
 //__HAL_RCC_GET_FLAG(RCC->CSR);
 	
@@ -913,36 +918,47 @@ void txPayLoadDeal2(SENSOR* Sensor)
   * @param  Instruction parameter
   * @retval None
   */
+/* Copies [from+skip, to) into downlink_data, always NUL terminated. Returns 0 if the
+   range is missing, empty, reversed or too long; the downlink is then ignored. */
+uint8_t downlink_copy(const char* from, uint8_t skip, const char* to)
+{
+	memset(downlink_data,0,sizeof(downlink_data));
+	if(from == NULL || to == NULL)
+		return 0;
+	from += skip;
+	if(to <= from || (size_t)(to-from) >= sizeof(downlink_data))
+		return 0;
+	memcpy(downlink_data,from,to-from);
+	return 1;
+}
+
+/* Copies the line following the modem's  recv"  marker into dst. Returns 0 if absent or too long. */
+uint8_t downlink_line(char* dst, size_t size)
+{
+	char* from = strstr((char*)nb.usart.data,"recv\"");
+	char* to   = from ? strchr(from,'\n') : NULL;
+	if(to == NULL || to <= from+2 || (size_t)(to-from-2) >= size)
+		return 0;
+	memcpy(dst,from+2,to-from-2);
+	dst[to-from-2] = 0;
+	return 1;
+}
+
 void rxPayLoadDeal(char* payload)
 {
-	if(at_downlink_flag==1)
-	{
-		HAL_IWDG_Refresh(&hiwdg);
-		at_downlink_flag=0;
-		char at_downlink_data[220]={0};
-		uint8_t len=0;
-		
-			for(uint8_t i=1;i<strlen(downlink_data);i++)
-			{		
-				if((downlink_data[i]==';')||(i==(strlen(downlink_data)-1)&&(downlink_data[i]==']')))
-				{	
-					ATInsPro((char*)at_downlink_data);
-					memset(at_downlink_data,0,220);
-					len=0;						
-				}
-				else
-				{
-					at_downlink_data[len++]=downlink_data[i];				
-				}
-		 }
-     received_dwonlink_flags=1;			
-	}
-	else
-  {
+	/* Only the fixed hex commands below are accepted. The stock firmware also ran
+	   {"Config":"[AT+...]"} downlinks through the AT parser without any
+	   authentication; that path is removed on purpose. */
 	uint8_t dataCom[20]={0};
 	rtrim((char*)payload);
-	StrToHex((char*)dataCom,payload,strlen(payload));
-	uint8_t dataCom_len = strlen(payload)/2;
+	size_t payload_len = strlen(payload);
+	if(payload_len < 2 || payload_len > 2*sizeof(dataCom) || (payload_len & 1) || hexDetection(payload) == 0)
+	{
+		printf("Downstream parameter error\n");
+		return;
+	}
+	uint8_t dataCom_len = payload_len/2;
+	StrToHex((char*)dataCom,payload,dataCom_len);
 	user_main_debug("dataCom_len:%d",dataCom_len);
 	
 	switch(dataCom[0])
@@ -1079,7 +1095,6 @@ void rxPayLoadDeal(char* payload)
 			printf("Downstream parameter error\n");
 			break;
 	}
-  }	
 }
 
 /**

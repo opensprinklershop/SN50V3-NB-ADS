@@ -375,30 +375,24 @@ NB_TaskStatus nb_COAP_read_run(const char* param)
 
 NB_TaskStatus nb_COAP_read_get(const char* param)
 {
-	char *pch = strrchr((char*)nb.usart.data,',');
+	char *data = (char*)nb.usart.data;
 	if(sys.downlink_debug==1)
 	{
-	 user_main_printf("Debug downlink data:%s",nb.usart.data);
-	}	
-	
-	if(sys.platform==5 && strstr((char*)nb.usart.data,"Event:Status") != NULL)
+	 user_main_printf("Debug downlink data:%s",data);
+	}
+
+	if(sys.platform==5 && strstr(data,"Event:Status") != NULL)
 	{
 	  downlink_check_event=1;
-	}	
-	
-	if(pch == NULL)
-		nb_cmd_status = NB_READ_NODATA;
-	else
-	{
-		memset(downlink_data,0,sizeof(downlink_data));
-		char*	end    = pch;
-		char* start  = strrchr((char*)nb.usart.data,'\"'); 
+	}
 
-		memcpy(downlink_data,&nb.usart.data[end-((char*)nb.usart.data)+2],(start-end-2));	
+	if(downlink_copy(strrchr(data,','),2,strrchr(data,'\"')))
+	{
 		user_main_printf("Received downlink data:%s",downlink_data);
-		
 		nb_cmd_status = NB_READ_DATA;
 	}
+	else
+		nb_cmd_status = NB_READ_NODATA;
 	return nb_cmd_status;
 }
 /**
