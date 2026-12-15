@@ -98,6 +98,7 @@ ATEerror_t at_mod_get(const char *param);
 ATEerror_t at_pword_get(const char *param);
 ATEerror_t at_pword_set(const char *param);
 uint8_t pwd_must_change(void);
+void tls_port_warning(void);
 ATEerror_t at_fdr_run(const char *param);
 ATEerror_t at_fdr1_run(const char *param);
 ATEerror_t at_cfg_run(const char *param);

@@ -168,6 +168,7 @@ void product_information_print(void)
 		printf("WARNING: uplink is NOT encrypted (use AT+PRO=3,x and AT+TLSMOD=1,1)\r\n");
 	else if(sys.cert == 0)
 		printf("WARNING: TLS without server verification (AT+TLSMOD=1,1 needs a CA certificate in the modem)\r\n");
+	tls_port_warning();
 if(debugss ==1)
 	{
 	  printf("dragino_6601_ota\r\n");

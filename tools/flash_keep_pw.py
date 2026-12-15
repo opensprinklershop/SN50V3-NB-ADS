@@ -36,6 +36,13 @@ def decode_pw(raw):
     The firmware packs the 8 characters big-endian into two uint32 words,
     the MCU stores the words little-endian.
     """
+    if len(raw) == PAGE_SIZE:
+        # A password page holds the password and nothing else. Without this check
+        # firmware code or strings at the old address of an already converted
+        # device could pass as a password.
+        if any(raw[PW_BYTES:]):
+            return None
+        raw = raw[:PW_BYTES]
     if len(raw) != PW_BYTES:
         return None
     chars = raw[3::-1] + raw[7:3:-1]
@@ -106,8 +113,8 @@ def main():
 
     prog = Programmer(args.cli, args.port, args.baud)
 
-    old = decode_pw(prog.read(OLD_PW_ADDR, PW_BYTES))
-    new = decode_pw(prog.read(NEW_PW_ADDR, PW_BYTES))
+    old = decode_pw(prog.read(OLD_PW_ADDR, PAGE_SIZE))
+    new = decode_pw(prog.read(NEW_PW_ADDR, PAGE_SIZE))
     overlaps_old = APP_ADDR + size > OLD_PW_ADDR
 
     if args.password:
@@ -139,7 +146,7 @@ def main():
 
     print("Writing password to 0x%08X ..." % NEW_PW_ADDR)
     prog.write(NEW_PW_ADDR, encode_pw(pw))
-    check = decode_pw(prog.read(NEW_PW_ADDR, PW_BYTES))
+    check = decode_pw(prog.read(NEW_PW_ADDR, PAGE_SIZE))
     if check != pw:
         sys.exit("Read-back mismatch (%r). The firmware will fall back to its default password." % check)
     print("Done. Password kept: %s. Set SW1 back to Normal and re-plug USB." % pw)

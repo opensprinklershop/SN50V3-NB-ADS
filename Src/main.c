@@ -155,6 +155,8 @@ void compare_time(uint16_t time);
 void onCalibrationtimeEvent(void);
 /* USER CODE BEGIN PFP */
 static void USERTASK(void);
+static void pwd_fail_store(uint8_t n);
+static void pwd_fail_restore(void);
 void HW_GetUniqueId( uint8_t *id );
 /* USER CODE END PFP */
 
@@ -205,6 +207,7 @@ int main(void)
   /* USER CODE BEGIN 2 */
 	new_firmware_update();
 	config_Get();
+	pwd_fail_restore();
 	// BLE (DX-BT24) present on board; PA5 is used as BLE LINK status output
 	GPIO_BLE_STATUS_Ioinit();
 	rename_ble();
@@ -432,6 +435,28 @@ void SystemClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
+/* The number of wrong passwords survives a reset (button, 04FF downlink, watchdog),
+   otherwise a reset would hand out three new free attempts. */
+static void pwd_fail_store(uint8_t n)
+{
+	uint32_t v = n ? (0xA5000000UL | n) : 0;
+	if(*(__IO uint32_t *)EEPROM_USER_PWD_FAIL == v)
+		return;
+	HAL_FLASHEx_DATAEEPROM_Unlock();
+	HAL_FLASHEx_DATAEEPROM_Program(FLASH_TYPEPROGRAMDATA_WORD,EEPROM_USER_PWD_FAIL,v);
+	HAL_FLASHEx_DATAEEPROM_Lock();
+}
+
+static void pwd_fail_restore(void)
+{
+	uint32_t v = *(__IO uint32_t *)EEPROM_USER_PWD_FAIL;
+	if((v >> 24) == 0xA5 && (v & 0xFF) >= 3 && (v & 0xFF) <= 9)
+	{
+		pwd_fail = v & 0xFF;
+		pwd_lock_ticks = 3 << (pwd_fail - 3);
+	}
+}
+
 static void USERTASK(void)
 {
 	if(pwd_timeout_msg)
@@ -457,16 +482,22 @@ static void USERTASK(void)
 			sys.pwd_flag = 1;
 			pwd_fail = 0;
 			pwd_time_count = 0;
+			pwd_fail_store(0);
 		}
 		else
 		{
 			user_main_printf("Password Incorrect");
-			/* 3 free attempts, then 30 s, 60 s, ... up to 32 min per further attempt */
-			if(++pwd_fail >= 3)
+			/* The BLE module sits on the same UART; its own messages ("OK", "+PWRM=2", ...)
+			   arrive here as well. Only a line of the right length that is not a module
+			   answer counts as an attempt. A guess of the wrong length can never match,
+			   so not counting it gives nothing away.
+			   3 free attempts, then 30 s, 60 s, ... up to 32 min per further attempt */
+			if(strlen((char*)rxDATA) == strlen((char*)sys.pwd) && rxDATA[0] != '+' && ++pwd_fail >= 3)
 			{
 				if(pwd_fail > 9)
 					pwd_fail = 9;
 				pwd_lock_ticks = 3 << (pwd_fail - 3);
+				pwd_fail_store(pwd_fail);
 			}
 		}
 	}

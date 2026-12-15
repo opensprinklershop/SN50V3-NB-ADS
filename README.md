@@ -228,8 +228,8 @@ Diese Firmware weicht an folgenden Stellen bewusst von der Original-Dragino-Firm
 ### Konsole (USB und Bluetooth)
 
 - **Passwort ist Pflicht.** `AT+PWORD=0` (Passwort abschalten) gibt es nicht mehr. Neue Passwörter brauchen 6 bis 8 druckbare Zeichen ohne Leerzeichen.
-- **Ersatzpasswort `377612`** gilt nur, wenn im Gerät kein Passwort gespeichert ist (erstes Flashen ohne `tools/flash_keep_pw.py`, `AT+FDR`). Nach der Anmeldung damit nimmt die Konsole ausschließlich `AT+PWORD=<neu>` an.
-- **Sperre nach Fehlversuchen:** drei freie Versuche, danach 30 s Wartezeit, die sich mit jedem weiteren Fehlversuch verdoppelt (maximal 32 min). Die Sperre endet mit der richtigen Eingabe oder einem Neustart.
+- **Ersatzpasswort `377612`** gilt nur, wenn im Gerät kein Passwort gespeichert ist (erstes Flashen ohne `tools/flash_keep_pw.py`, `AT+FDR`). Nach der Anmeldung damit nimmt die Konsole ausschließlich `AT+PWORD=<neu>` an. Dasselbe gilt für Geräte, bei denen das Passwort früher mit `AT+PWORD=0` abgeschaltet wurde: dort lautet es `0` und muss sofort ersetzt werden.
+- **Sperre nach Fehlversuchen:** drei freie Versuche, danach 30 s Wartezeit, die sich mit jedem weiteren Fehlversuch verdoppelt (maximal 32 min). Während der Sperre wird auch das richtige Passwort abgewiesen; sie endet erst mit Ablauf der Wartezeit. Der Zähler übersteht einen Neustart und wird durch eine erfolgreiche Anmeldung zurückgesetzt. Als Versuch zählen nur Eingaben mit der Länge des Passworts, damit Meldungen des Bluetooth-Moduls die Sperre nicht auslösen.
 - **Abmeldung** nach 5 Minuten (`Password timeout`).
 - Überlange Eingabezeilen werden abgeschnitten statt in den Speicher zu laufen.
 
@@ -252,7 +252,7 @@ Der Dragino-Bootloader hat ein eigenes Bluetooth-Fenster direkt nach dem Reset (
 ### Übertragung
 
 - Verschlüsselt überträgt nur **MQTT mit TLS** (`AT+PRO=3,x`, `AT+TLSMOD=1,<level>`). UDP, TCP und CoAP sind in dieser Firmware unverschlüsselt.
-- Nach `AT+FDR`/`AT+FDR1` ist `AT+TLSMOD=1,0` voreingestellt; die Presets ThingSpeak, Datacake und HiveMQ nutzen dann Port 8883.
+- Nach `AT+FDR`/`AT+FDR1` ist `AT+TLSMOD=1,0` voreingestellt; die Presets ThingSpeak, Datacake und HiveMQ nutzen dann Port 8883. **Ein eigener Broker muss dann ebenfalls den TLS-Port (üblich 8883) anbieten.** Mit TLS gegen Port 1883 kommt keine Verbindung zustande; die Konsole warnt davor beim Start und beim Setzen von `AT+SERVADDR`/`AT+TLSMOD`. Für einen unverschlüsselten Broker `AT+TLSMOD=0,0` setzen.
 - Level 0 verschlüsselt, prüft aber den Server nicht. Für die Serverprüfung (`AT+TLSMOD=1,1`) muss das CA-Zertifikat im Modem liegen (Quectel `AT+QSSLCFG`, über `AT+MODEM=` erreichbar).
 - Beim Start steht eine Warnung auf der Konsole, solange die Übertragung unverschlüsselt ist oder der Server nicht geprüft wird.
 - TLS kostet bei jedem Uplink zusätzlich Energie (Handshake). Wer bewusst darauf verzichtet: `AT+TLSMOD=0,0`.

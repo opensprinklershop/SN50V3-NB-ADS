@@ -239,7 +239,16 @@ static const char pwd_default[] = "377612";
 
 uint8_t pwd_must_change(void)
 {
-	return strcmp((char*)sys.pwd,pwd_default) == 0;
+	/* "0" is what a device carries that had its password switched off with the old AT+PWORD=0 */
+	return strcmp((char*)sys.pwd,pwd_default) == 0 || strcmp((char*)sys.pwd,"0") == 0;
+}
+
+/* TLS against the plain MQTT port never connects and costs a failed handshake per cycle */
+void tls_port_warning(void)
+{
+	char* port = strchr((char*)user.add,',');
+	if(sys.protocol == MQTT_PRO && sys.tlsmod == 1 && port != NULL && strcmp(port,",1883") == 0)
+		printf("WARNING: TLS is on (AT+TLSMOD=1) but port 1883 is the unencrypted MQTT port. Use 8883 or AT+TLSMOD=0,0\r\n");
 }
 
 ATEerror_t at_pword_set(const char *param)
@@ -426,6 +435,7 @@ ATEerror_t at_servaddr_set(const char *param)
   {
   	memset(user.add_ip,0,sizeof(user.add_ip));
   }
+	tls_port_warning();
   return AT_OK;
 }
 
@@ -980,6 +990,7 @@ ATEerror_t at_tlsmod_set(const char *param)
 	
 	sys.tlsmod = tlsmod;
 	sys.cert =cert;
+	tls_port_warning();
 	
   return AT_OK;
 }
