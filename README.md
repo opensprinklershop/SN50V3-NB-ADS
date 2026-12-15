@@ -100,9 +100,62 @@ Bei der Übertragung via MQTT (`AT+PRO=3,5`) sendet das Gerät ein JSON-Objekt m
 
 ---
 
-## 4. Kompilieren & Flashen
+## 4. Diagnose & Schlaf-Absicherung
 
-### A. Kompilieren über MSYS2 (Makefile)
+Hintergrund: Bei einem Kunden zog ein SN50V3-NB (Dragino-Firmware v1.2.4, gleiche Codebasis) zeitweise
+dauerhaft 50–60 mA statt ~10 µA im Ruhezustand und entleerte die 8,5-Ah-Zelle in drei Monaten. Ursache in der
+Zustandsmaschine: Nach einem Modem-Neustart (`AT+QRST`, ausgelöst nach mehr als sechs Fehlern, z. B. bei
+fehlgeschlagenen MQTT-Handshakes oder verlorener Registrierung) ging das Modul mit `CFUN=1` wieder hoch und wurde
+bis zum nächsten TDC-Zyklus (bis zu einer Stunde) nicht schlafen gelegt. Diese Firmware enthält dagegen drei
+Absicherungen und macht den Zustand sichtbar.
+
+### Absicherungen
+
+*   **Schlaf nach Modem-Neustart:** Nach `AT+QRST` wird das Modul sofort wieder mit `AT+QSCLK=1` + `AT+CFUN=0`
+    schlafen gelegt (`nbInit.c`, Zustand `_AT_QRST`).
+*   **Wach-Limit:** Ist ein Zyklus länger als `DIAG_AWAKE_LIMIT_S` (Standard 900 s, `Drivers/BSP/inc/diag.h`)
+    aktiv, bricht die Firmware den laufenden NB-Task ab, legt das Modem schlafen (bei Nichtantwort per
+    Hardware-Reset) und wartet auf den nächsten TDC, der eine komplette Neu-Initialisierung durchführt.
+    900 s liegen über dem längsten regulären Netzsuch-Fenster (`AT+CSQTIME=10` → 600 s).
+*   **Hauptschleifen-Watchdog:** Der IWDG wird im RTC-Alarm (alle 10 s) nur noch nachgetriggert, solange die
+    Hauptschleife Fortschritt macht oder das Gerät im Ruhezustand ist. Hängt die Hauptschleife länger als
+    `DIAG_STALL_LIMIT_S` (180 s) bei aktivem NB-Task, löst der IWDG einen Reset aus (längster regulärer
+    Modem-Timeout: 10 × 2 s).
+
+### Zusätzliche JSON-Felder (alle MQTT-JSON-Modi, direkt nach `time`)
+
+| Feld | Inhalt |
+| :--- | :--- |
+| `awake_s` | Sekunden, die der aktuelle Zyklus bis zum Uplink wach war (10-s-Raster) |
+| `awake_prev_s` | Wachzeit des letzten abgeschlossenen Zyklus (der eigentliche Indikator: normal 20–60 s) |
+| `awake_total_s` | Wachzeit seit dem letzten Reset |
+| `uptime_s` | Sekunden seit dem letzten Reset |
+| `err_cnt` | NB-Task-Fehler seit Reset |
+| `modem_rst_cnt` | Modem-Neustarts (`AT+QRST`) seit Reset |
+| `forced_sleep_cnt` | Eingriffe des Wach-Limits seit Reset |
+| `reset_reason` | 0 keiner, 1 Low-Power, 2 WWDG, 3 IWDG, 4 Software, 5 POR, 6 NRST-Pin, 7 Brown-out |
+
+Ein Gerät, das regelmäßig `awake_prev_s` im Minutenbereich oder steigende `modem_rst_cnt`/`forced_sleep_cnt`
+meldet, hat ein Netz- oder Modemproblem, auch wenn die Batteriespannung noch unauffällig ist.
+
+### AT-Befehle
+
+```
+AT+DIAG          Wachzeiten, Zähler, Uptime und Reset-Ursache ausgeben
+AT+DIAG=0        Zähler zurücksetzen
+AT+MODEM=<cmd>   rohen AT-Befehl an das BC660K-Modul senden und Antwort ausgeben,
+                 z. B. AT+MODEM=AT+CEREG?  AT+MODEM=AT+CPSMS?  AT+MODEM=AT+QSCLK?
+AT+GETLOG        Protokolle der letzten 20 Upload-Zyklen aus dem Flash (enthält auch "Forced sleep")
+```
+
+`AT+MODEM` antwortet zwischen den Uplinks meist mit `(no response, module asleep?)`, weil das Modul dann mit
+`QSCLK=1`/`CFUN=0` schläft; sinnvoll ist der Befehl direkt nach `AT+GETSENSORVALUE=1` oder während eines Uplinks.
+
+---
+
+## 5. Kompilieren & Flashen
+
+### A. Kompilieren über MSYS2 (Makefile) oder Linux
 1. Öffnen Sie die MSYS2 / MinGW64 Shell.
 2. Stellen Sie sicher, dass die arm-none-eabi GCC Toolchain installiert ist.
 3. Führen Sie folgende Befehle aus:
@@ -112,6 +165,14 @@ Bei der Übertragung via MQTT (`AT+PRO=3,5`) sendet das Gerät ein JSON-Objekt m
    make
    ```
 4. Die flashbare Datei befindet sich anschließend unter `build/NBSN95.bin`.
+
+Unter Linux mit der Distributions-Toolchain (`arm-none-eabi-gcc`, getestet mit openSUSE / GCC 13):
+```bash
+make PREFIX=arm-none-eabi-
+```
+`Src/newlib_stubs.c` liefert ein schwaches `_fputwc_r`, das in der openSUSE-newlib-nano fehlt; andere
+Toolchains ignorieren den Stub. Die Firmware muss unter 130 KB bleiben (`STM32L072CZYx_FLASH.ld`, Konfigurationsbereich
+ab `0x08028000`); `arm-none-eabi-size build/NBSN95.elf` zeigt den Stand.
 
 ### B. Firmware flashen (ISP-Modus)
 Flashen Sie die Applikations-Firmware immer ab Adresse **`0x08007800`** (nicht `0x08000000`, sonst überschreiben Sie den Bootloader!).
@@ -128,21 +189,85 @@ STM32_Programmer_CLI.exe -c port=COM3 br=115200 parity=EVEN -d build/NBSN95.bin 
 4. SW1 zurück auf **Normal** schieben.
 5. USB-Kabel trennen und wieder anschließen → Das Gerät bootet die neue Firmware.
 
-### C. Nach dem ersten Flashen: Passwort & Konfiguration
+### C. Erstes Flashen: Gerätepasswort erhalten
 
-> **Achtung – das Gerätepasswort ändert sich!** Diese Firmware legt den Konfigurationsbereich im Flash an eine andere Adresse als die Original-Dragino-Firmware (Page 1280 statt 1200, für mehr Firmware-Platz). Beim ersten Start über einer Original-Firmware findet sie dort kein gültiges Passwort und setzt das AT-Passwort fest auf:
->
-> **`377612`**
->
-> Das Passwort vom Geräte-Aufkleber gilt danach **nicht mehr** – weder an der USB-Konsole noch über Bluetooth (BLE-Name = IMEI).
+Diese Firmware legt den Konfigurationsbereich an eine andere Flash-Adresse als die Original-Dragino-Firmware (Page 1280 statt 1200, für mehr Firmware-Platz). Das Passwort vom Geräte-Aufkleber liegt bei der Original-Firmware auf Page 1210 (`0x08025D00`) und wird vom größeren Image überschrieben. Es muss deshalb **vor dem Flashen ausgelesen und danach wieder eingetragen** werden, sonst gilt nach dem ersten Start das feste Ersatzpasswort `377612`.
 
-Gleichzeitig gehen **alle bisherigen Einstellungen** verloren (MQTT-Server, Benutzer/Passwort, Topics, `TDC`, `CFGMOD`, `PRO`, DNS, NTP). Das Gerät muss nach dem ersten Flashen komplett neu konfiguriert werden. Bei späteren Updates von einer Version dieser Firmware auf eine neuere bleiben Passwort und Einstellungen erhalten.
+**Automatisch (empfohlen):** `tools/flash_keep_pw.py` ersetzt den Flash-Befehl aus Abschnitt B. Das Skript liest das Passwort im ISP-Modus aus (ohne Anmeldung), zeigt es zum Vergleich mit dem Aufkleber an, flasht und schreibt es an die neue Adresse (`0x08028500`):
 
-Da `377612` öffentlich bekannt ist und auf allen umgeflashten Geräten gleich lautet, sollte direkt nach dem Flashen ein eigenes Passwort gesetzt werden:
-
+```bat
+python tools\flash_keep_pw.py --port COM3
 ```
-377612
-AT+PWORD=<neues Passwort, max. 8 Zeichen>
-```
+
+Findet das Skript kein gültiges Passwort (z. B. Ausleseschutz aktiv), bricht es ab, bevor etwas geflasht wird. Dann das Passwort von Hand auslesen und mit `--password <Passwort>` übergeben. `--read-only` zeigt nur das Passwort an.
+
+**Von Hand:**
+
+1. Vor dem Flashen an der Konsole anmelden (Passwort vom Aufkleber) und `AT+PWORD=?` notieren.
+2. Flashen wie in Abschnitt B.
+3. Nach dem ersten Start mit `377612` anmelden und das notierte Passwort wieder setzen:
+   ```
+   377612
+   AT+PWORD=<Passwort vom Aufkleber>
+   ```
+
+`AT+PWORD=` nimmt nur 6 bis 8 Zeichen an. Ist das Passwort auf dem Aufkleber kürzer, geht nur der Weg über das Skript.
+
+Ein Gerät darf nicht mit `377612` ausgeliefert werden: das Passwort ist öffentlich bekannt und auf allen Geräten gleich, die Konsole ist auch über Bluetooth erreichbar (BLE-Name = IMEI).
+
+Unabhängig vom Passwort gehen beim ersten Flashen **alle bisherigen Einstellungen** verloren (MQTT-Server, Benutzer/Passwort, Topics, `TDC`, `CFGMOD`, `PRO`, DNS, NTP); das Gerät muss neu konfiguriert werden. Bei späteren Updates von einer Version dieser Firmware auf eine neuere bleiben Passwort und Einstellungen erhalten (das Skript erkennt das und übernimmt das vorhandene Passwort).
 
 Danach z. B. `AT+CFGMOD=12`, `AT+PRO=3,5` sowie die MQTT-Parameter neu setzen (siehe Abschnitt 3).
+
+---
+
+## 6. Sicherheit
+
+Diese Firmware weicht an folgenden Stellen bewusst von der Original-Dragino-Firmware ab.
+
+### Konsole (USB und Bluetooth)
+
+- **Passwort ist Pflicht.** `AT+PWORD=0` (Passwort abschalten) gibt es nicht mehr. Neue Passwörter brauchen 6 bis 8 druckbare Zeichen ohne Leerzeichen.
+- **Ersatzpasswort `377612`** gilt nur, wenn im Gerät kein Passwort gespeichert ist (erstes Flashen ohne `tools/flash_keep_pw.py`, `AT+FDR`). Nach der Anmeldung damit nimmt die Konsole ausschließlich `AT+PWORD=<neu>` an.
+- **Sperre nach Fehlversuchen:** drei freie Versuche, danach 30 s Wartezeit, die sich mit jedem weiteren Fehlversuch verdoppelt (maximal 32 min). Die Sperre endet mit der richtigen Eingabe oder einem Neustart.
+- **Abmeldung** nach 5 Minuten (`Password timeout`).
+- Überlange Eingabezeilen werden abgeschnitten statt in den Speicher zu laufen.
+
+### Bluetooth
+
+Das BLE-Modul (DX-BT24) reicht die Konsole unverschlüsselt durch; Kopplung und Verschlüsselung kann das Modul nicht. Das Passwort ist bei einer Bluetooth-Sitzung also mitlesbar. Deshalb:
+
+- Bluetooth ist nur 60 s nach einem Neustart oder Druck auf die ACT-Taste erreichbar und schläft danach.
+- `AT+BLE=0` schaltet Bluetooth direkt nach dem Start ab (wirksam nach `ATZ`). Die ACT-Taste weckt es weiterhin für 60 s. `AT+BLE=1` ist der Auslieferungszustand.
+- Für fest installierte Geräte: per USB konfigurieren und `AT+BLE=0` setzen.
+
+Der Dragino-Bootloader hat ein eigenes Bluetooth-Fenster direkt nach dem Reset (Firmware-Update per BLE). Darauf hat diese Firmware keinen Einfluss, siehe „Offene Punkte".
+
+### Downlink
+
+- Der Downlink `{"Config":"[AT+...]"}` der Original-Firmware (beliebige AT-Befehle aus der Ferne, ohne Anmeldung) wird **nicht mehr ausgeführt**.
+- Weiterhin unterstützt werden die festen Hex-Befehle (`01` TDC, `02` CFGMOD, `04FF` Neustart, `06` INTMOD, `07` QoS usw.). Angenommen wird nur eine gerade Anzahl Hex-Zeichen, höchstens 20 Byte.
+- Alle Empfangspfade (MQTT, UDP, TCP, CoAP) kopieren mit Längenprüfung; fehlerhafte oder überlange Daten werden verworfen.
+
+### Übertragung
+
+- Verschlüsselt überträgt nur **MQTT mit TLS** (`AT+PRO=3,x`, `AT+TLSMOD=1,<level>`). UDP, TCP und CoAP sind in dieser Firmware unverschlüsselt.
+- Nach `AT+FDR`/`AT+FDR1` ist `AT+TLSMOD=1,0` voreingestellt; die Presets ThingSpeak, Datacake und HiveMQ nutzen dann Port 8883.
+- Level 0 verschlüsselt, prüft aber den Server nicht. Für die Serverprüfung (`AT+TLSMOD=1,1`) muss das CA-Zertifikat im Modem liegen (Quectel `AT+QSSLCFG`, über `AT+MODEM=` erreichbar).
+- Beim Start steht eine Warnung auf der Konsole, solange die Übertragung unverschlüsselt ist oder der Server nicht geprüft wird.
+- TLS kostet bei jedem Uplink zusätzlich Energie (Handshake). Wer bewusst darauf verzichtet: `AT+TLSMOD=0,0`.
+
+### Ausleseschutz
+
+`AT+RDP=1` aktiviert den Ausleseschutz der MCU (Level 1) und startet neu. Danach lassen sich Flash und EEPROM (Passwort, MQTT-Zugangsdaten) weder über SWD noch über den ISP-Modus auslesen. `AT+RDP=?` zeigt den Zustand.
+
+**Nicht umkehrbar ohne Komplettlöschung:** Mit Ausleseschutz nimmt der ISP-Modus auch kein Flashen mehr an. Ein Update per ISP verlangt dann „Readout Unprotect“ (`STM32_Programmer_CLI ... -rdu`); das löscht den gesamten Chip einschließlich Dragino-Bootloader (`0x08000000`), Passwort und Konfiguration. Anschließend müssen Bootloader und Firmware neu geflasht werden. `tools/flash_keep_pw.py` kann auf einem geschützten Gerät das Passwort nicht lesen und bricht ab; das Passwort dann vorher per `AT+PWORD=?` notieren und mit `--password` übergeben.
+
+Den Schutz deshalb erst setzen, wenn das Gerät fertig konfiguriert ist und der Bootloader als Datei vorliegt.
+
+### Offene Punkte
+
+- **Firmware-Update über Bluetooth:** Der Dragino-Bootloader nimmt in den ersten Sekunden nach einem Reset Updates per BLE an. Laut Dragino prüft erst der Bootloader ab v1.3 das Gerätepasswort, eine Signaturprüfung ist nicht dokumentiert. Am Gerät zu klären: Bootloader-Version, ob das Update ohne oder mit falschem Passwort angenommen wird und wo der Bootloader das Passwort liest (diese Firmware speichert es an anderer Adresse als das Original).
+- AT- und MQTT-Passwort liegen im Klartext im Flash und sind nach der Anmeldung auslesbar (`AT+PWORD=?`, `AT+PWD=?`).
+- Die Hex-Downlinks sind nur so gut geschützt wie der Transport (Broker-Zugangsdaten, TLS).
+

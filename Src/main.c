@@ -23,6 +23,7 @@
 #include "dma.h"
 #include "i2c.h"
 #include "iwdg.h"
+#include "diag.h"
 #include "usart.h"
 #include "gpio.h"
 
@@ -84,6 +85,9 @@ extern uint16_t 	adc0_datalog,adc1_datalog,adc4_datalog,adc5_datalog;
 extern uint16_t distance_datalog;
 extern uint8_t mode2_flag;
 static uint8_t pwd_time_count = 0;			//Password time count times
+static uint8_t pwd_fail = 0;						//Consecutive wrong passwords
+static volatile uint8_t pwd_lock_ticks = 0;		//Console locked for this many 10 s ticks
+static volatile uint8_t pwd_timeout_msg = 0;	//Session expired, tell the user
 
 static uint16_t dns_time_count = 0;			//DNS time count times
 
@@ -205,6 +209,11 @@ int main(void)
 	GPIO_BLE_STATUS_Ioinit();
 	rename_ble();
   LoraStartCheckBLE();	
+	if(sys.ble_off)									//AT+BLE=0: hibernate the module at once, the ACT button still wakes it
+	{
+		TimerStop(&CheckBLETimesTimer);
+		ble_sleep_command=1;
+	}
 	shtDataINIT();
 	reboot_information_print();
 	BSP_sensor_Init();
@@ -248,6 +257,12 @@ int main(void)
 		
 #ifdef NBIOT		
 		
+		diag_loop_alive = 1;
+		if(diag_force_sleep_req && sleep_status==0)
+		{
+			diag_force_sleep_req = 0;
+			nb_force_sleep();
+		}
 		if(task_num != _AT_IDLE)
 		{
 			HAL_Delay(1000);
@@ -255,6 +270,7 @@ int main(void)
 			if(NBTASK(&task_num) == _AT_ERROR)
 			{
 				error_num++;
+				diag.err_cnt++;
 			}
 	  }
 		if((error_num > 6 && nb.uplink_flag == no_status)||(error_num > 6))
@@ -418,23 +434,47 @@ void SystemClock_Config(void)
 /* USER CODE BEGIN 4 */
 static void USERTASK(void)
 {
-	if(sys.pwd_flag==1 && sys.pwd_flag == 0 && pwd_time_count == 0)
+	if(pwd_timeout_msg)
 	{
-		HAL_UART_Transmit(&huart2,(uint8_t*)"Password timeout\r\n",20,20);
+		pwd_timeout_msg = 0;
+		user_main_printf("Password timeout");
 	}
 	
 	if(sys.pwd_flag == 0 && uart2_recieve_flag)
 	{
 		rtrim((char*)rxDATA);
-		if(strcmp((char*)rxDATA,(char*)sys.pwd) == 0 && strlen((char*)rxDATA) < 9)
+		if(rxDATA[0] == 0)
+		{
+			/* empty line (second half of CR LF): not a login attempt */
+		}
+		else if(pwd_lock_ticks != 0)
+		{
+			user_main_printf("Locked, retry in %d s",pwd_lock_ticks*10);
+		}
+		else if(strcmp((char*)rxDATA,(char*)sys.pwd) == 0)
 		{
 			user_main_printf("Password Correct");
 			sys.pwd_flag = 1;
+			pwd_fail = 0;
+			pwd_time_count = 0;
 		}
 		else
 		{
 			user_main_printf("Password Incorrect");
+			/* 3 free attempts, then 30 s, 60 s, ... up to 32 min per further attempt */
+			if(++pwd_fail >= 3)
+			{
+				if(pwd_fail > 9)
+					pwd_fail = 9;
+				pwd_lock_ticks = 3 << (pwd_fail - 3);
+			}
 		}
+	}
+	else if(sys.pwd_flag != 0 && uart2_recieve_flag && pwd_must_change() && strncmp((char*)rxDATA,AT PWORD "=",sizeof(AT PWORD)) != 0)
+	{
+		rtrim((char*)rxDATA);
+		if(rxDATA[0] != 0)
+			user_main_printf("Default password: set your own first with AT+PWORD=xxxxxx (6-8 characters)");
 	}
 	else if(sys.pwd_flag != 0 && uart2_recieve_flag)
 	{
@@ -533,7 +573,8 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
 	if(huart == &hlpuart1)
 	{
-		nb.usart.data[nb.usart.len++] = rxbuf_lp[0];	
+		if(nb.usart.len < NB_RX_SIZE-1)				//buffer stays NUL terminated
+			nb.usart.data[nb.usart.len++] = rxbuf_lp[0];	
 		if(task_num == _AT_IDLE)
 		{
 			if(rxbuf_lp[1] == '\r' && rxbuf_lp[0] == '\n')
@@ -546,7 +587,8 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 	}
 	else if(huart == &huart2)
 	{
-		rxDATA[rxlen++] = rxbuf;
+		if(rxlen < sizeof(rxDATA)-3)					//keep room for CR LF NUL (modem passthrough appends them)
+			rxDATA[rxlen++] = rxbuf;
 		if(rxbuf == '\r' || rxbuf == '\n')
 		{
 			uart2_recieve_flag = 1;		
@@ -568,8 +610,16 @@ void HAL_RTC_AlarmAEventCallback(RTC_HandleTypeDef *hrtc)
 
 void HAL_RTCEx_AlarmBEventCallback(RTC_HandleTypeDef *hrtc)
 {
-	HAL_IWDG_Refresh(&hiwdg);	
+#ifdef NBIOT
+	/* feed the watchdog only while the main loop makes progress (or the node is idle); see diag.h */
+	if(diag_tick10s((task_num != _AT_IDLE || nb.uplink_flag != no_status) && sleep_status==0))
+		HAL_IWDG_Refresh(&hiwdg);
+#else
+	HAL_IWDG_Refresh(&hiwdg);
+#endif
 #ifdef NBIOT	
+	if(pwd_lock_ticks != 0)
+		pwd_lock_ticks--;
 	if(sys.pwd_flag==1)
 	{
 		pwd_time_count++;
@@ -577,6 +627,7 @@ void HAL_RTCEx_AlarmBEventCallback(RTC_HandleTypeDef *hrtc)
 		{
 			sys.pwd_flag = 0;
 			pwd_time_count = 0;
+			pwd_timeout_msg = 1;
 		}
 	}	
 #endif	
@@ -595,6 +646,7 @@ void HAL_RTCEx_AlarmBEventCallback(RTC_HandleTypeDef *hrtc)
 		{
 			uplink_time_num = 0;
 			error_num++;
+			diag.err_cnt++;
 			if(sys.protocol == COAP_PRO)	{task_num	=	_AT_COAP_CLOSE;}
 			else if(sys.protocol == UDP_PRO)	{task_num	=	_AT_UDP_CLOSE;}
 			else if(sys.protocol == MQTT_PRO)	{task_num	=	_AT_MQTT_CLOSE;}

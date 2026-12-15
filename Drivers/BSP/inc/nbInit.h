@@ -1302,6 +1302,8 @@ static const struct NBTASK NBTask[] =
 }
 #endif
 void stored_datalog(void);
+void nb_force_sleep(void);
+void nb_modem_passthrough(const char *cmd);
 NB_TaskStatus nb_at_send(const struct NBTASK *NB_Task);
 ATCmdNum NBTASK(uint8_t *task);
 char *strrstr(char *s, char *str);

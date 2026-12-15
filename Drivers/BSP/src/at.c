@@ -1,5 +1,6 @@
 #include "at.h"
 #include "nbInit.h"
+#include "diag.h"
 #include "tiny_sscanf.h"
 
 static uint8_t  keep = 0;
@@ -34,6 +35,17 @@ ATEerror_t ATInsPro(char* atdata)
 	else if(strcmp(atdata,AT"?") == 0)
 	{
 		return at_que(atdata);
+	}
+	/* handled before the table so that no config_Set() flash write follows */
+	else if(strncmp(atdata,AT MODEMCMD "=",sizeof(AT MODEMCMD)) == 0)
+	{
+		nb_modem_passthrough(atdata + sizeof(AT MODEMCMD));
+		return AT_OK;
+	}
+	else if(strcmp(atdata,AT DIAGCMD "=0") == 0)
+	{
+		diag_clear();
+		return AT_OK;
 	}
 	
 	while(strstr(atdata,ATCommand[i].string) == NULL)
@@ -203,25 +215,35 @@ ATEerror_t at_mod_get(const char *param)
 }
 
 /************** 			AT+PWORD			 **************/
+/* The fallback password is public and identical on every device. It only gets a user as
+   far as AT+PWORD=; see pwd_must_change(). */
+static const char pwd_default[] = "377612";
+
+uint8_t pwd_must_change(void)
+{
+	return strcmp((char*)sys.pwd,pwd_default) == 0;
+}
+
 ATEerror_t at_pword_set(const char *param)
 {
-	char* pos = strchr(param,'=');
-	if(strlen(param) - (pos-param)-1 >8)
+	const char* pw = strchr(param,'=') + 1;
+	size_t len = strlen(pw);
+
+	/* 6..8 printable characters, no blanks, not the public default. A password can no
+	   longer be switched off (the stock firmware accepted AT+PWORD=0 for that). */
+	if(len < 6 || len > 8 || strcmp(pw,pwd_default) == 0)
 	{		
 		return AT_PARAM_ERROR;
 	}
-	
-	if((strlen(param) - (pos-param)-1==1) && pos[1]=='0')
+	for(size_t i=0;i<len;i++)
 	{
-		sys.pwd_flag=2;
-	}
-	else
-	{
-		sys.pwd_flag=1;
+		if(pw[i] < 0x21 || pw[i] > 0x7E)
+			return AT_PARAM_ERROR;
 	}
 	
+	sys.pwd_flag=1;
 	memset(sys.pwd,0,8);
-	memcpy(sys.pwd,&pos[1],strlen(param) - (pos-param)-1);
+	memcpy(sys.pwd,pw,len);
 
 	password_parameters[0]=sys.pwd[0]<<24 | sys.pwd[1]<<16 	| sys.pwd[2]<<8 | sys.pwd[3];
 	password_parameters[1]=sys.pwd[4]<<24 | sys.pwd[5]<<16 	| sys.pwd[6]<<8 | sys.pwd[7];	
@@ -285,7 +307,7 @@ ATEerror_t at_fdr_run(const char *param)
 	sys.sht_noud = 8;
 	general_parameters[12]=sys.ddns_flag<<16;
   general_parameters[11]=qband_flag<<24  |sys.sht_noud;
-	general_parameters[28]=mqtt_qos <<16;	
+	general_parameters[28]=mqtt_qos <<16 | 1;	/* TLSMOD=1,0: TLS is the default for MQTT */	
 	general_parameters[29]=sys.clock_switch<<24 | sys.strat_time<<8;		
 	FLASH_program(FLASH_USER_START_ADDR_CONFIG,general_parameters, sizeof(general_parameters)/4);		
   Entersleep_Write(( uint32_t )0x12);	
@@ -330,7 +352,7 @@ ATEerror_t at_fdr1_run(const char *param)
 			general_parameters[7+j]=user.deui[i+0]<<24 | user.deui[i+1]<<16 | user.deui[i+2]<<8 | user.deui[i+3];
 	general_parameters[12]=sys.ddns_flag<<16;
   general_parameters[11]=qband_flag<<24  |sys.sht_noud;
-	general_parameters[28]=mqtt_qos <<16;		
+	general_parameters[28]=mqtt_qos <<16 | 1;	/* TLSMOD=1,0: TLS is the default for MQTT */		
 	general_parameters[29]=sys.clock_switch<<24 | sys.strat_time<<8;		
 	FLASH_program(FLASH_USER_START_ADDR_CONFIG,general_parameters, sizeof(general_parameters)/4);			
   Entersleep_Write(( uint32_t )0x12);	
@@ -1287,7 +1309,7 @@ void config_Set(void)
 	general_parameters[28]=mqtt_qos <<16 |sys.cert<<8 |sys.tlsmod;
 	general_parameters[29]=sys.clock_switch<<24 | sys.strat_time<<8;	
 	general_parameters[30]=sensor.exit_count_pa0;
-	general_parameters[31]=sys.downlink_debug;		
+	general_parameters[31]=sys.ble_off<<8 | sys.downlink_debug;		
 	for(uint8_t i=0,j=0;i<strlen((char*)user.deui);i=i+4,j++)
 			general_parameters[7+j]=user.deui[i+0]<<24 | user.deui[i+1]<<16 | user.deui[i+2]<<8 | user.deui[i+3];
 	
@@ -1378,17 +1400,13 @@ void config_Get(void)
 	}
 	if(!pwd_valid)
 	{
-		memcpy(sys.pwd,"377612",7);
+		memcpy(sys.pwd,pwd_default,sizeof(pwd_default));
 	  password_parameters[0]=sys.pwd[0]<<24 | sys.pwd[1]<<16 	| sys.pwd[2]<<8 | sys.pwd[3];
 	  password_parameters[1]=sys.pwd[4]<<24 | sys.pwd[5]<<16 	| sys.pwd[6]<<8 | sys.pwd[7];	
 	
 	  FLASH_erase(FLASH_USER_START_PASSWORD,(FLASH_USER_END - FLASH_USER_START_PASSWORD) / FLASH_PAGE_SIZE);
 	  FLASH_program(FLASH_USER_START_PASSWORD,password_parameters, sizeof(password_parameters)/4);
 		sys.pwd_flag = 0;
-	}
-	else if(strlen((char*)sys.pwd)==1 && strchr((char*)sys.pwd,'0'))
-	{
-		sys.pwd_flag = 2;
 	}
   add = FLASH_USER_START_ADDR_CONFIG;	
 	
@@ -1465,7 +1483,8 @@ void config_Get(void)
 	sys.clock_switch = FLASH_read(add+116)>>24 &0xFF;
 	
 	sys.strat_time = FLASH_read(add+116)>>8 &0xFFFF;
-	sys.downlink_debug= FLASH_read(add+124) &0xFF;	
+	sys.downlink_debug= FLASH_read(add+124) &0xFF;
+	sys.ble_off = (FLASH_read(add+124)>>8 &0xFF) == 1;	
   sys.platform	= FLASH_read(add+48)>>24 &0xFF;	
 	
 	add = add+28;
@@ -1520,7 +1539,7 @@ void config_Get(void)
 	if(sys.protocol == MQTT_PRO)
 	{
 		if(sys.platform==1)
-		sprintf((char*)user.add, "%s", "mqtt3.thingspeak.com,1883");		
+		sprintf((char*)user.add, "%s", sys.tlsmod==1 ? "mqtt3.thingspeak.com,8883" : "mqtt3.thingspeak.com,1883");		
 		else if(sys.platform==2)
 		{
 			if(sys.tlsmod==1)
@@ -1529,7 +1548,7 @@ void config_Get(void)
 		   sprintf((char*)user.add, "%s", "mqtt.datacake.co,1883");				
 		}
 		else if(sys.platform==3)
-		sprintf((char*)user.add, "%s", "broker.hivemq.com,1883");			
+		sprintf((char*)user.add, "%s", sys.tlsmod==1 ? "broker.hivemq.com,8883" : "broker.hivemq.com,1883");			
 	}
 		add = FLASH_USER_DNSCFG;
 	for(uint8_t i=0,j=0;i<10;i++,j=j+4)
@@ -1709,4 +1728,75 @@ void config_Get(void)
 	}	
 	
 	sys.log_seq=(*(__IO uint16_t *)EEPROM_USER_START_FDR_FLAG)>>8&0xff;
+}
+
+/************** 			AT+DIAG		 **************/
+ATEerror_t at_diag_run(const char *param)
+{
+	diag_print();
+	return AT_OK;
+}
+
+/************** 			AT+MODEM		 **************/
+ATEerror_t at_modem_run(const char *param)
+{
+	user_main_printf("Usage: AT+MODEM=<command>, e.g. AT+MODEM=AT+CEREG?");
+	return AT_OK;
+}
+
+/************** 			AT+BLE		 **************/
+ATEerror_t at_ble_get(const char *param)
+{
+	if(keep)
+		printf(AT BLECMD"=");
+	printf("%d\r\n",!sys.ble_off);
+	return AT_OK;
+}
+
+ATEerror_t at_ble_set(const char *param)
+{
+	const char* v = strchr(param,'=') + 1;
+	if((v[0] != '0' && v[0] != '1') || v[1] != 0)
+		return AT_PARAM_ERROR;
+	sys.ble_off = (v[0] == '0');
+	printf("Attention:Take effect after ATZ\r\n");
+	return AT_OK;
+}
+
+/************** 			AT+RDP		 **************/
+/* Readout protection level 1: SWD and the ROM bootloader can no longer read flash or
+   EEPROM (passwords, MQTT credentials). Going back to level 0 mass-erases the chip
+   including the Dragino bootloader at 0x08000000. */
+ATEerror_t at_rdp_get(const char *param)
+{
+	FLASH_OBProgramInitTypeDef ob;
+	HAL_FLASHEx_OBGetConfig(&ob);
+	if(keep)
+		printf(AT RDPCMD"=");
+	printf("%d\r\n",ob.RDPLevel != OB_RDP_LEVEL_0);
+	return AT_OK;
+}
+
+ATEerror_t at_rdp_set(const char *param)
+{
+	FLASH_OBProgramInitTypeDef ob;
+	if(strcmp(strchr(param,'='),"=1") != 0)
+		return AT_PARAM_ERROR;
+	HAL_FLASHEx_OBGetConfig(&ob);
+	if(ob.RDPLevel != OB_RDP_LEVEL_0)
+		return AT_OK;
+	ob.OptionType = OPTIONBYTE_RDP;
+	ob.RDPLevel   = OB_RDP_LEVEL_1;
+	HAL_FLASH_Unlock();
+	HAL_FLASH_OB_Unlock();
+	if(HAL_FLASHEx_OBProgram(&ob) != HAL_OK)
+	{
+		HAL_FLASH_OB_Lock();
+		HAL_FLASH_Lock();
+		return AT_ERROR;
+	}
+	printf("Readout protection set, restarting\r\n");
+	HAL_Delay(100);
+	HAL_FLASH_OB_Launch();				/* resets the MCU and loads the new option bytes */
+	return AT_OK;
 }

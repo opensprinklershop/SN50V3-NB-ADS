@@ -4,7 +4,6 @@
 
 char buff[2000]={0};
 char downlink_data[1000]={0};
-uint8_t at_downlink_flag=0;
 extern float hum_value;
 extern float tem_value;
 extern void pro_data(void);
@@ -500,36 +499,26 @@ NB_TaskStatus nb_MQTT_data_read_run(const char* param)
 
 NB_TaskStatus nb_MQTT_data_read_set(const char* param)
 {
-	uint8_t downlink_code=0;
-	memset(downlink_data,0,1000);		
-	char* pos_start  = strstr((char*)nb.usart.data,"\",\"");	user_main_debug("pos_start:%p",&pos_start);
+	char *data = (char*)nb.usart.data;
+	char* pos_start  = strstr(data,"\",\"");
+	char* pos_end    = pos_start ? strchr(pos_start,'\n') : NULL;
+
 	if(sys.downlink_debug==1)
 	{
-	 user_main_printf("Debug downlink data:%s",nb.usart.data);
+	 user_main_printf("Debug downlink data:%s",data);
 	}
-	if(strstr((char*)pos_start,"{\"Config\":\"[") != NULL)
-	{
-	 downlink_code=1;
-	}
-	if(strstr((char*)nb.usart.data,"Event:Status") != NULL)
+	if(strstr(data,"Event:Status") != NULL)
 	{
 	  downlink_check_event=1;
-	}	
-	if(downlink_code==1)
-	{
-	  char* pos_end    = strchr(pos_start,']');			user_main_debug("pos_end:%p",&pos_end);		
-	  memcpy(downlink_data,&nb.usart.data[pos_start-((char*)nb.usart.data)+14],(pos_end-pos_start-13));	
-	  at_downlink_flag=1;	
 	}
-	else
+	/* payload sits between the opening quote and the closing quote + CR */
+	if(downlink_copy(pos_start,3,pos_end ? pos_end-2 : NULL))
 	{
-		char* pos_end    = strchr(pos_start,'\n');			user_main_debug("pos_end:%p",&pos_end);		
-	  memcpy(downlink_data,&nb.usart.data[pos_start-((char*)nb.usart.data)+3],(pos_end-pos_start-5));		
+		user_main_printf("Received downlink data:%s",downlink_data);
+		if(downlink_check_event==0)
+		 rxPayLoadDeal(downlink_data);
 	}
-	user_main_printf("Received downlink data:%s",downlink_data);
-	if(downlink_check_event==0)
-	 rxPayLoadDeal(downlink_data);
-	
+
 	return nb_cmd_status;
 }
 

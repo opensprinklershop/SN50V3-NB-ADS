@@ -14,7 +14,6 @@ extern char 	*ATSendStr;
 extern int 	len_string;
 extern uint8_t  try_num;
 extern NB_TaskStatus  nb_cmd_status;
-extern uint8_t at_downlink_flag;
 
 extern void pro_data(void);
 extern void downilnk_check_data(void);
@@ -150,90 +149,49 @@ NB_TaskStatus nb_UDP_read_run(const char* param)
 
 NB_TaskStatus nb_UDP_read_get(const char* param)
 {
-	uint8_t downlink_code=0;
-	char*	end;
-	char* start;
-	char *pch;	
-	char *pch2;
-	memset(downlink_data,0,sizeof(downlink_data));	
+	char *data = (char*)nb.usart.data;
+	char *from = NULL, *to = NULL;
+	char tem[100]={0};
+	uint8_t skip = 2;
+
+	memset(downlink_data,0,sizeof(downlink_data));
 	if(sys.downlink_debug==1)
 	{
-	 user_main_printf("Debug downlink data:%s",nb.usart.data);
-	}	
-	if(strstr((char*)nb.usart.data,"{\"Config\":\"[") != NULL)
-	{
-	  downlink_code=1;
-	}		
-	
-	if(sys.platform==5 && strstr((char*)nb.usart.data,"Event:Status") != NULL)
+	 user_main_printf("Debug downlink data:%s",data);
+	}
+
+	if(sys.platform==5 && strstr(data,"Event:Status") != NULL)
 	{
 	  downlink_check_event=1;
-	}	
-	
+	}
 
-		
-		if(downlink_code==1)
+	if(sys.downlink_1t==0)
+	{
+		from = strrchr(data,',');
+		to   = strrchr(data,'\"');
+	}
+	else if(sys.platform==0)
+	{
+		if(downlink_line(tem,sizeof(tem)))
 		{
-	      pch = strchr((char*)nb.usart.data,'{'); 	
-		    end    = pch;
-		    start  = strrchr((char*)nb.usart.data,'\"'); 
-		    memcpy(downlink_data,&nb.usart.data[end-((char*)nb.usart.data)+11],(start-end)-13);	
-			  at_downlink_flag=1;	
-		    user_main_printf("Received downlink data:%s",downlink_data);
-		    nb_cmd_status = NB_READ_DATA;		
+			from = strrchr(tem,',');
+			to   = strrchr(tem,'\"');
 		}
-		else if(sys.downlink_1t==0)
-		{
-	     pch = strrchr((char*)nb.usart.data,','); 			
-	     if(pch == NULL)
-		     nb_cmd_status = NB_READ_NODATA;
-	     else
-	    {
-		    end    = pch;
-		    start  = strrchr((char*)nb.usart.data,'\"'); 
-		    memcpy(downlink_data,&nb.usart.data[end-((char*)nb.usart.data)+2],(start-end-2));	
-		    user_main_printf("Received downlink data:%s",downlink_data);
-		    nb_cmd_status = NB_READ_DATA;
-	    }
-    }
-			else if(sys.downlink_1t==1)
-		{
-			if(sys.platform==0)
-			{
-        char tem[100]={0};	
-	      pch2 = strstr((char*)nb.usart.data,"recv\""); 
-	      char* start2  = strchr(pch2,'\n'); 	
-	      memcpy(tem,&nb.usart.data[pch2-((char*)nb.usart.data)+2],(start2-pch2-2));		
-	      char* pch  = strrchr((char*)tem,','); 		
-	      if(pch == NULL)
-		      nb_cmd_status = NB_READ_NODATA;
-	      else
-	     {
-	      	memset(downlink_data,0,sizeof(downlink_data));
-	  	    char*	end    = pch;
-	  	    char* start  = strrchr((char*)tem,'\"'); 
+	}
+	else
+	{
+		from = strrchr(data,'{');
+		to   = strrchr(data,'}');
+		skip = 1;
+	}
 
-		      memcpy(downlink_data,&tem[end-((char*)tem)+2],(start-end-2));	
-		      user_main_printf("Received downlink data:%s",downlink_data);
-		
-		      nb_cmd_status = NB_READ_DATA;
-	     }	
-	    }
-			else
-		 {
-		      pch  = strrchr((char*)nb.usart.data,'{'); 		
-	        if(pch == NULL)
-		       nb_cmd_status = NB_READ_NODATA;
-	        else
-	       {
-		       end    = pch;
-		       start  = strrchr((char*)nb.usart.data,'}'); 
-		       memcpy(downlink_data,&nb.usart.data[end-((char*)nb.usart.data)+1],(start-end-1));	
-		       user_main_printf("Received downlink data:%s",downlink_data);
-		       nb_cmd_status = NB_READ_DATA;
-	       }			
-		 }
-	 }
+	if(downlink_copy(from,skip,to))
+	{
+		user_main_printf("Received downlink data:%s",downlink_data);
+		nb_cmd_status = NB_READ_DATA;
+	}
+	else
+		nb_cmd_status = NB_READ_NODATA;
 	return nb_cmd_status;
 }
 

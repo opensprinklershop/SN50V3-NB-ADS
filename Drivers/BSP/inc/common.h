@@ -99,6 +99,7 @@ typedef struct
 	uint16_t    strat_time;
 	uint8_t			downlink_1t;
 	uint8_t			downlink_debug;
+	uint8_t			ble_off;					//1: BLE module is hibernated right after boot (AT+BLE=0)
 }SYSTEM;
 
 typedef struct
@@ -169,6 +170,8 @@ void led_on(uint16_t time);
 void txPayLoadDeal(SENSOR* Sensor);
 void txPayLoadDeal2(SENSOR* Sensor);
 void rxPayLoadDeal(char* payload);
+uint8_t downlink_copy(const char* from, uint8_t skip, const char* to);
+uint8_t downlink_line(char* dst, size_t size);
 int hexToint(char *str);
 uint16_t string_touint(void);
 void StrToHex(char *pbDest, char *pszSrc, int nLen);

@@ -56,6 +56,7 @@ Src/timeServer.c \
 Src/tiny_sscanf.c \
 Src/trace.c \
 Src/utilities.c \
+Src/newlib_stubs.c \
 Drivers/STM32L0xx_HAL_Driver/Src/stm32l0xx_hal_adc_ex.c \
 Drivers/STM32L0xx_HAL_Driver/Src/stm32l0xx_hal_adc.c \
 Drivers/STM32L0xx_HAL_Driver/Src/stm32l0xx_hal_cortex.c \
@@ -100,7 +101,8 @@ Drivers/BSP/src/time_server.c \
 Drivers/BSP/src/ult.c \
 Drivers/BSP/src/ultrasound.c \
 Drivers/BSP/src/weight.c \
-Drivers/BSP/src/ads1115.c
+Drivers/BSP/src/ads1115.c \
+Drivers/BSP/src/diag.c
 
 # Assembly sources
 ASM_SOURCES = \

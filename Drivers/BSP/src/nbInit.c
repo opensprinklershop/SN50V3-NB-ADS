@@ -1,6 +1,9 @@
 #include "nbInit.h"
 #include "gpio.h"
 #include "hw_rtc.h"
+#include "diag.h"
+
+extern uint8_t task_num;
 
 char 	*ATSendStr;
 int 	len_string;
@@ -2291,6 +2294,13 @@ case _AT_QRST:{
 				{
 					no_response_time=0;
 					no_response_flag=0;
+					diag.modem_rst_cnt++;
+					/* The module boots with CFUN=1 after AT+QRST. Without this it stays awake
+					 * (50-60 mA) until the next TDC cycle. Put it to sleep like after an uplink. */
+					HAL_Delay(3000);
+					if(NBTask[_AT_QSCLK].run(NULL) == NB_CMD_SUCC)
+						NBTask[_AT_CFUNEND].run(NULL);
+					user_main_printf("Module restarted, sleeping until next TDC");
 		      *task=_AT_IDLE;		
           TimerInit( &TxTimer, OnTxTimerEvent );
           TimerSetValue( &TxTimer,  sys.tdc*1000); 
@@ -2374,4 +2384,71 @@ char *strrstr(char *s, char *str)
             return p;
     }   
     return NULL;
+}
+
+/**
+  * @brief  Awake guard: the node has been busy for DIAG_AWAKE_LIMIT_S seconds.
+  *         Abort the current NB task, put the modem to sleep (hardware reset if it
+  *         does not answer) and wait for the next TDC, which performs a full re-init.
+  */
+void nb_force_sleep(void)
+{
+	user_main_printf("Awake for %lu s, forcing modem sleep", diag.awake_s);
+	if(strlen(record_log) < sizeof(record_log) - 20)
+		strcat(record_log, "Forced sleep\r\n");
+	stored_datalog();
+	memset(record_log, 0, sizeof(record_log));
+
+	if(NBTask[_AT_QSCLK].run(NULL) != NB_CMD_SUCC || NBTask[_AT_CFUNEND].run(NULL) != NB_CMD_SUCC)
+	{
+		RESET_GPIO_Init();
+		HAL_Delay(100);
+		RESET_GPIO_DeInit();
+		HAL_Delay(2000);
+		if(NBTask[_AT_QSCLK].run(NULL) == NB_CMD_SUCC)
+			NBTask[_AT_CFUNEND].run(NULL);
+	}
+
+	nb.uplink_flag = no_status;
+	nb.net_flag = no_status;
+	nb.dns_flag = no_status;
+	nb.recieve_flag = NB_IDIE;
+	error_num = 0;
+	reupload_time = 0;
+	mqtt_close_flag = 0;
+	succes_Status = false;
+	join_network_flag = 0;
+	join_network_timer = 0;
+	join_network_time = 0;
+	is_time_to_send = 0;
+	task_num = _AT_IDLE;
+	TimerInit(&TxTimer, OnTxTimerEvent);
+	TimerSetValue(&TxTimer, sys.tdc * 1000);
+	TimerStart(&TxTimer);
+	diag.forced_sleep_cnt++;
+}
+
+/**
+  * @brief  AT+MODEM=<cmd>: send a raw AT command to the BC660K and print its
+  *         answer (1.5 s window). Note: while the module sleeps (AT+QSCLK=1,
+  *         AT+CFUN=0 between uplinks) it may not answer at all.
+  */
+void nb_modem_passthrough(const char *cmd)
+{
+	static char pt[64];
+	struct NBTASK t = { .ATRecStrOK = "OK", .ATRecStrError = "ERROR", .cmd_num = 0, .time_out = 1500 };
+	size_t n = strlen(cmd);
+	if(n > sizeof(pt) - 3)
+		n = sizeof(pt) - 3;
+	memcpy(pt, cmd, n);
+	pt[n] = '\r';
+	pt[n + 1] = '\n';
+	pt[n + 2] = 0;
+	ATSendStr = pt;
+	len_string = n + 2;
+	nb_at_send(&t);
+	if(nb.usart.data[0] == 0)
+		printf("(no response, module asleep?)\r\n");
+	else
+		printf("%s\r\n", nb.usart.data);
 }
